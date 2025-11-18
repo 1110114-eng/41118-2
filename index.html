@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2D 槍戰競技場</title>
+    <!-- 載入 Tone.js 來處理音效 -->
+    <script src="https://unpkg.com/tone@14.8.49/build/Tone.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap');
+
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            background-color: #1a1a2e; /* 深藍色背景 */
+            font-family: 'ZCOOL KuaiLe', cursive, sans-serif;
+            color: #ffffff;
+            overflow: hidden;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 40px rgba(0, 255, 255, 0.5), 0 0 20px rgba(255, 0, 255, 0.5); /* 霓虹燈效果 */
+            border-radius: 15px;
+            overflow: hidden;
+            border: 5px solid #00f0ff;
+            max-width: 95vw;
+            max-height: 95vh;
+        }
+
+        #gameCanvas {
+            background-color: #0d0d1a; /* 更深的畫布背景 */
+            display: block;
+        }
+
+        #hud {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            right: 15px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 1.5rem;
+            text-shadow: 0 0 5px #ff00ff;
+            pointer-events: none; /* 允許點擊穿透 */
+        }
+
+        .hud-item {
+            padding: 5px 10px;
+            background-color: rgba(0, 0, 0, 0.4);
+            border-radius: 5px;
+            border: 1px solid #00ffff;
+        }
+
+        #game-over-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.85);
+            display: none;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            font-size: 2.5rem;
+            color: #ff00ff;
+            z-index: 10;
+        }
+
+        #game-over-screen h1 {
+            font-size: 4rem;
+            margin-bottom: 20px;
+            text-shadow: 0 0 10px #ff00ff, 0 0 20px #00ffff;
+        }
+
+        #game-over-screen p {
+            font-size: 2rem;
+            margin-bottom: 30px;
+            color: #ffffff;
+        }
+
+        #restart-button {
+            padding: 15px 30px;
+            font-size: 1.5rem;
+            font-family: inherit;
+            color: #ffffff;
+            background: linear-gradient(45deg, #ff00ff, #00ffff);
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            box-shadow: 0 0 10px #ff00ff;
+            transition: all 0.2s ease;
+        }
+
+        #restart-button:hover {
+            box-shadow: 0 0 20px #00ffff, 0 0 30px #ff00ff;
+            transform: scale(1.05);
+        }
+
+        #restart-button:active {
+            transform: scale(0.98);
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+    <div id="hud">
+        <div class="hud-item">分數: <span id="score">0</span></div>
+        <div class="hud-item">血量: <span id="health">100</span>%</div>
+    </div>
+    <div id="game-over-screen">
+        <h1>遊戲結束!</h1>
+        <p>最終得分: <span id="final-score">0</span></p>
+        <button id="restart-button" onclick="initGame()">重新開始</button>
+    </div>
+</div>
+
+<script>
+    // --- 遊戲設定與初始化 ---
+
+    // 全域變數
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const hudScore = document.getElementById('score');
+    const hudHealth = document.getElementById('health');
+    const gameOverScreen = document.getElementById('game-over-screen');
+    const finalScoreDisplay = document.getElementById('final-score');
+
+    let gameLoopId;
+    let score = 0;
+    let health = 100;
+    let isGameOver = true;
+    let enemies = [];
+    let projectiles = [];
+    let particles = [];
+    let keys = {};
+    let mouse = { x: 0, y: 0 };
+    let player;
+    let enemySpawnTimer = 0;
+    const ENEMY_SPAWN_RATE = 60; // 每60幀生成一個敵人 (約1秒)
+    const PLAYER_SPEED = 5;
+
+    // --- 音效設定 (使用 Tone.js) ---
+
+    // 射擊音效: 簡單的噪音突發
+    const shootSynth = new Tone.NoiseSynth({
+        noise: { type: 'pink' },
+        envelope: { attack: 0.001, decay: 0.05, sustain: 0, release: 0.05 }
+    }).toDestination();
+
+    // 敵人被擊中音效: 簡單的低頻率合成器
+    const hitSynth = new Tone.Synth({
+        oscillator: { type: 'square' },
+        envelope: { attack: 0.001, decay: 0.08, sustain: 0, release: 0.05 }
+    }).toDestination();
+
+    // 玩家受傷音效: 顫音效果
+    const hurtSynth = new Tone.MembraneSynth({
+        pitchDecay: 0.05,
+        octaves: 2,
+        envelope: { attack: 0.001, decay: 0.1, sustain: 0.01, release: 0.1 }
+    }).toDestination();
+
+    // 遊戲結束音效: 和弦
+    const gameOverSynth = new Tone.PolySynth(Tone.Synth).toDestination();
+
+    /** 確保在用戶互動後啟動聲音 */
+    function initializeAudio() {
+        if (Tone.context.state !== 'running') {
+            Tone.start();
+        }
+    }
+
+    // --- 輔助函數 ---
+
+    /** 距離計算 */
+    function distance(x1, y1, x2, y2) {
+        return Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
+    }
+
+    /** 調整畫布大小以適應視窗 */
+    function resizeCanvas() {
+        // 設定一個合理的遊戲區域大小
+        const container = document.getElementById('game-container');
+        const size = Math.min(window.innerWidth * 0.9, window.innerHeight * 0.8, 800);
+        canvas.width = size;
+        canvas.height = size;
+        container.style.width = `${size}px`;
+        container.style.height = `${size}px`;
+        if (player) {
+            // 保持玩家在中心附近
+            player.x = canvas.width / 2;
+            player.y = canvas.height / 2;
+        }
+    }
+
+    window.addEventListener('resize', resizeCanvas);
+
+    // --- 遊戲物件類別 ---
+
+    /** 玩家類別 */
+    class Player {
+        constructor(x, y, radius, color = '#ffffff') {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.color = color;
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+            // 繪製中心點
+            ctx.fillStyle = '#ff00ff';
+            ctx.fillRect(this.x - 2, this.y - 2, 4, 4);
+            ctx.closePath();
+        }
+
+        update() {
+            if (keys['w'] || keys['W'] || keys['ArrowUp']) this.y -= PLAYER_SPEED;
+            if (keys['s'] || keys['S'] || keys['ArrowDown']) this.y += PLAYER_SPEED;
+            if (keys['a'] || keys['A'] || keys['ArrowLeft']) this.x -= PLAYER_SPEED;
+            if (keys['d'] || keys['D'] || keys['ArrowRight']) this.x += PLAYER_SPEED;
+
+            // 限制玩家移動範圍
+            this.x = Math.max(this.radius, Math.min(canvas.width - this.radius, this.x));
+            this.y = Math.max(this.radius, Math.min(canvas.height - this.radius, this.y));
+        }
+    }
+
+    /** 彈藥類別 */
+    class Projectile {
+        constructor(x, y, radius, color, velocity) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.color = color;
+            this.velocity = velocity;
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+            ctx.closePath();
+        }
+
+        update() {
+            this.x += this.velocity.x;
+            this.y += this.velocity.y;
+        }
+    }
+
+    /** 敵人類別 (方塊) */
+    class Enemy {
+        constructor(x, y, size, color, speed) {
+            this.x = x;
+            this.y = y;
+            this.size = size;
+            this.color = color;
+            this.speed = speed;
+        }
+
+        draw() {
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+            ctx.strokeStyle = '#ff00ff';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+        }
+
+        update() {
+            // 計算敵人到玩家的方向向量
+            const angle = Math.atan2(player.y - this.y, player.x - this.x);
+            this.x += Math.cos(angle) * this.speed;
+            this.y += Math.sin(angle) * this.speed;
+        }
+    }
+
+    /** 粒子效果類別 */
+    class Particle {
+        constructor(x, y, radius, color, velocity, alpha) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.color = color;
+            this.velocity = velocity;
+            this.alpha = alpha;
+            this.friction = 0.99;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.globalAlpha = this.alpha;
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+            ctx.restore();
+        }
+
+        update() {
+            this.velocity.x *= this.friction;
+            this.velocity.y *= this.friction;
+            this.x += this.velocity.x;
+            this.y += this.velocity.y;
+            this.alpha -= 0.01;
+        }
+    }
+
+    // --- 敵人生成邏輯 ---
+
+    function spawnEnemy() {
+        if (isGameOver) return;
+
+        const size = Math.random() * (30 - 10) + 10;
+        let x, y;
+
+        // 隨機從邊界外生成
+        if (Math.random() < 0.5) {
+            // 從左右兩側生成
+            x = Math.random() < 0.5 ? 0 - size : canvas.width + size;
+            y = Math.random() * canvas.height;
+        } else {
+            // 從上下兩側生成
+            x = Math.random() * canvas.width;
+            y = Math.random() < 0.5 ? 0 - size : canvas.height + size;
+        }
+
+        // 速度隨著分數增加而增加
+        const speedMultiplier = 1 + Math.floor(score / 500) * 0.1;
+        const speed = (Math.random() * 1.5 + 1) * speedMultiplier;
+
+        enemies.push(new Enemy(x, y, size, '#ff00ff', speed));
+    }
+
+    // --- 遊戲循環與渲染 ---
+
+    function animate() {
+        gameLoopId = requestAnimationFrame(animate);
+
+        // 1. 清除畫布
+        ctx.fillStyle = 'rgba(13, 13, 26, 0.4)'; // 留下微弱的拖尾效果
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // 2. 玩家更新與繪製
+        player.update();
+        player.draw();
+
+        // 3. 敵人生成
+        enemySpawnTimer++;
+        if (enemySpawnTimer % (ENEMY_SPAWN_RATE - Math.min(50, Math.floor(score / 200) * 5)) === 0) {
+            spawnEnemy();
+        }
+
+        // 4. 更新和繪製粒子
+        particles.forEach((particle, index) => {
+            if (particle.alpha <= 0) {
+                particles.splice(index, 1);
+            } else {
+                particle.update();
+                particle.draw();
+            }
+        });
+
+        // 5. 更新、繪製彈藥並進行碰撞偵測
+        for (let i = projectiles.length - 1; i >= 0; i--) {
+            const p = projectiles[i];
+            p.update();
+            p.draw();
+
+            // 檢查彈藥是否超出邊界
+            if (p.x + p.radius < 0 || p.x - p.radius > canvas.width ||
+                p.y + p.radius < 0 || p.y - p.radius > canvas.height) {
+                projectiles.splice(i, 1);
+                continue;
+            }
+
+            // 彈藥與敵人碰撞檢測
+            let projectileHit = false;
+            for (let j = enemies.length - 1; j >= 0; j--) {
+                const e = enemies[j];
+                const dist = distance(p.x, p.y, e.x, e.y);
+
+                if (dist < p.radius + e.size / 2) {
+                    // 敵人被擊中
+                    projectileHit = true;
+                    score += 10;
+                    hitSynth.triggerAttackRelease('C5', '8n'); // 播放擊中音效
+
+                    // 創建爆炸粒子效果
+                    for (let k = 0; k < e.size / 2; k++) {
+                        particles.push(new Particle(
+                            e.x, e.y, Math.random() * 2 + 1, e.color,
+                            { x: (Math.random() - 0.5) * (Math.random() * 6), y: (Math.random() - 0.5) * (Math.random() * 6) },
+                            1
+                        ));
+                    }
+
+                    // 敵人消失 (減少尺寸或直接移除)
+                    if (e.size - 10 > 10) {
+                        e.size -= 10; // 讓大敵人需要多次射擊
+                    } else {
+                        enemies.splice(j, 1); // 移除小敵人
+                    }
+                    break;
+                }
+            }
+
+            if (projectileHit) {
+                projectiles.splice(i, 1);
+            }
+        }
+
+        // 6. 更新、繪製敵人並檢查玩家碰撞
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            const e = enemies[i];
+            e.update();
+            e.draw();
+
+            // 玩家與敵人碰撞檢測
+            const dist = distance(player.x, player.y, e.x, e.y);
+            if (dist < player.radius + e.size / 2) {
+                // 玩家受傷
+                health -= 10;
+                hurtSynth.triggerAttackRelease('C3', '4n'); // 播放受傷音效
+
+                // 創建玩家受傷粒子效果 (紅色)
+                for (let k = 0; k < 10; k++) {
+                    particles.push(new Particle(
+                        player.x, player.y, Math.random() * 3 + 1, '#ff4444',
+                        { x: (Math.random() - 0.5) * (Math.random() * 8), y: (Math.random() - 0.5) * (Math.random() * 8) },
+                        1
+                    ));
+                }
+
+                enemies.splice(i, 1); // 移除敵人
+
+                // 檢查遊戲是否結束
+                if (health <= 0) {
+                    endGame();
+                    return;
+                }
+            }
+        }
+
+        // 7. 更新 HUD
+        hudScore.textContent = score;
+        hudHealth.textContent = health;
+        hudHealth.style.color = health > 50 ? '#00ffff' : (health > 20 ? '#ffff00' : '#ff0000');
+    }
+
+    // --- 事件處理 ---
+
+    // 鍵盤事件
+    window.addEventListener('keydown', (e) => {
+        keys[e.key] = true;
+    });
+
+    window.addEventListener('keyup', (e) => {
+        keys[e.key] = false;
+    });
+
+    // 滑鼠移動事件 (用於計算射擊方向)
+    window.addEventListener('mousemove', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        mouse.x = e.clientX - rect.left;
+        mouse.y = e.clientY - rect.top;
+    });
+
+    // 滑鼠點擊事件 (射擊)
+    window.addEventListener('click', (e) => {
+        if (isGameOver) return; // 遊戲結束時不能射擊
+
+        initializeAudio();
+
+        const rect = canvas.getBoundingClientRect();
+        const clickX = e.clientX - rect.left;
+        const clickY = e.clientY - rect.top;
+
+        // 計算從玩家到滑鼠點擊點的方向
+        const angle = Math.atan2(clickY - player.y, clickX - player.x);
+
+        const velocity = {
+            x: Math.cos(angle) * 10, // 射擊速度
+            y: Math.sin(angle) * 10
+        };
+
+        projectiles.push(new Projectile(
+            player.x, player.y,
+            5, // 彈藥半徑
+            '#00ffff', // 彈藥顏色
+            velocity
+        ));
+
+        shootSynth.triggerAttackRelease('A5', '16n'); // 播放射擊音效
+    });
+
+
+    // --- 遊戲狀態控制 ---
+
+    /** 初始化或重啟遊戲 */
+    function initGame() {
+        if (gameLoopId) {
+            cancelAnimationFrame(gameLoopId);
+        }
+
+        resizeCanvas();
+
+        score = 0;
+        health = 100;
+        isGameOver = false;
+        enemies = [];
+        projectiles = [];
+        particles = [];
+        keys = {};
+        enemySpawnTimer = 0;
+
+        // 重新創建玩家並放置在中心
+        player = new Player(canvas.width / 2, canvas.height / 2, 15);
+
+        // 隱藏遊戲結束畫面
+        gameOverScreen.style.display = 'none';
+
+        // 開始遊戲循環
+        animate();
+    }
+
+    /** 結束遊戲 */
+    function endGame() {
+        isGameOver = true;
+        cancelAnimationFrame(gameLoopId);
+
+        finalScoreDisplay.textContent = score;
+        gameOverScreen.style.display = 'flex';
+        gameOverSynth.triggerAttackRelease(['C4', 'Eb4', 'G4'], '1.5'); // 播放遊戲結束和弦
+    }
+
+    // 頁面載入完成後啟動遊戲
+    window.onload = function() {
+        resizeCanvas();
+        // 第一次啟動時，先進入遊戲結束/開始畫面 (隱藏的 initGame)
+        finalScoreDisplay.textContent = score;
+        gameOverScreen.style.display = 'flex';
+    };
+
+</script>
+
+</body>
+</html>
